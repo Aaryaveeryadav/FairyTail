@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Camera, CameraOff, Mic, MicOff, Phone, PhoneOff, RotateCcw } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/auth';
+import { getIceServers } from '@/lib/ice';
 
 type Signal =
   | { type: 'offer'; from: string; sdp: RTCSessionDescriptionInit }
@@ -44,10 +45,7 @@ export function VideoCall() {
     if (localVideo.current) localVideo.current.srcObject = stream;
 
     const pc = new RTCPeerConnection({
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-      ],
+      iceServers: getIceServers(),
     });
     pcRef.current = pc;
     stream.getTracks().forEach((track) => pc.addTrack(track, stream));
