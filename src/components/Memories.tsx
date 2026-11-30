@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { Plus, Image as ImageIcon, Video, FileText, Mic, X, Calendar } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/auth';
+import { uploadSmall } from '@/lib/storage';
+import { SignedMedia } from '@/components/SignedMedia';
 import type { Memory, MemoryType } from '@/lib/types';
 
 export function Memories() {
@@ -32,14 +34,26 @@ export function Memories() {
     setBusy(true);
     let fileUrl: string | null = null;
 
-    if (file && (type === 'photo' || type === 'video' || type === 'voice')) {
-      const ext = file.name.split('.').pop();
-      const path = `${couple.id}/${Date.now()}.${ext}`;
-      const bucket = type === 'photo' ? 'memory-photos' : type === 'video' ? 'memory-videos' : 'voice-notes';
-      const { error } = await supabase.storage.from(bucket).upload(path, file);
-      if (!error) {
-        const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(path);
-        fileUrl = urlData.publicUrl;
+    const wantsFile = type === 'photo' || type === 'video' || type === 'voice';
+
+    if (wantsFile && file) {
+      const expected =
+        type === 'photo' ? 'image/' : type === 'video' ? 'video/' : 'audio/';
+      if (!file.type.startsWith(expected)) {
+        setBusy(false);
+        return;
+      }
+
+      const bucket =
+        type === 'photo' ? 'memory-photos' : type === 'video' ? 'memory-videos' : 'voice-notes';
+
+      try {
+        const { path } = await uploadSmall(bucket, couple.id, file);
+        fileUrl = path; // store the storage path; render via signed URL
+      } catch (error) {
+        console.error('Memory upload failed', error);
+        setBusy(false);
+        return;
       }
     }
 
@@ -47,8 +61,8 @@ export function Memories() {
       couple_id: couple.id,
       author_id: user.id,
       type,
-      title: title || null,
-      description: description || null,
+      title: (title || '').slice(0, 120) || null,
+      description: (description || '').slice(0, 2000) || null,
       file_url: fileUrl,
       memory_date: memoryDate,
     });
@@ -95,13 +109,13 @@ export function Memories() {
             return (
               <div key={mem.id} className="rounded-2xl overflow-hidden bg-white border border-cream-200 shadow-sm group cursor-pointer hover:shadow-md transition-all">
                 {mem.type === 'photo' && mem.file_url ? (
-                  <img src={mem.file_url} alt={mem.title ?? ''} className="w-full h-32 object-cover" />
+                  <SignedMedia bucket="memory-photos" src={mem.file_url} kind="image" alt={mem.title ?? ''} className="w-full h-32 object-cover" />
                 ) : mem.type === 'video' && mem.file_url ? (
-                  <video src={mem.file_url} className="w-full h-32 object-cover" controls />
+                  <SignedMedia bucket="memory-videos" src={mem.file_url} kind="video" controls className="w-full h-32 object-cover" />
                 ) : mem.type === 'voice' && mem.file_url ? (
                   <div className="w-full h-32 flex flex-col items-center justify-center bg-cream-50 p-3">
                     <Mic className="w-8 h-8 text-rose-400 mb-2" />
-                    <audio controls src={mem.file_url} className="w-full h-8" />
+                    <SignedMedia bucket="voice-notes" src={mem.file_url} kind="audio" className="w-full h-8" />
                   </div>
                 ) : (
                   <div className="w-full h-32 flex flex-col items-center justify-center bg-gradient-to-br from-cream-50 to-rose-50 p-3">

@@ -1,18 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
-  BookOpen,
-  Briefcase,
-  Car,
   Check,
   Clock,
-  Heart,
   Loader2,
-  Moon,
-  Music,
-  Play,
   Sparkles,
-  Wifi,
 } from 'lucide-react';
 
 import { supabase } from '@/lib/supabase';
@@ -212,7 +204,6 @@ export function RelationshipStatus({
 }: RelationshipStatusProps) {
   const {
     user,
-    profile,
     partner,
     couple,
   } = useAuth();
@@ -250,7 +241,7 @@ export function RelationshipStatus({
    * ==========================================
    */
 
-  const loadStatuses = async () => {
+  const loadStatuses = useCallback(async () => {
     if (!user || !couple) return;
 
     const { data, error: statusError } =
@@ -286,7 +277,7 @@ export function RelationshipStatus({
         ) ?? null
       );
     }
-  };
+  }, [user, couple, partner]);
 
   /*
    * ==========================================
@@ -294,7 +285,7 @@ export function RelationshipStatus({
    * ==========================================
    */
 
-  const loadMoods = async () => {
+  const loadMoods = useCallback(async () => {
     if (!user || !couple) return;
 
     const { data, error: moodError } =
@@ -331,7 +322,7 @@ export function RelationshipStatus({
         ) ?? null
       );
     }
-  };
+  }, [user, couple, partner]);
 
   /*
    * ==========================================
@@ -345,9 +336,11 @@ export function RelationshipStatus({
     loadStatuses();
     loadMoods();
   }, [
-    user?.id,
-    couple?.id,
+    user,
+    couple,
     partner?.id,
+    loadStatuses,
+    loadMoods,
   ]);
 
   /*
@@ -381,7 +374,7 @@ export function RelationshipStatus({
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [couple?.id]);
+  }, [couple, loadStatuses]);
 
   /*
    * ==========================================
@@ -414,7 +407,7 @@ export function RelationshipStatus({
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [couple?.id]);
+  }, [couple, loadMoods]);
 
   /*
    * ==========================================
@@ -567,8 +560,9 @@ export function RelationshipStatus({
       );
     };
   }, [
-    user?.id,
-    couple?.id,
+    user,
+    couple,
+    myStatus?.status,
   ]);
 
   /*

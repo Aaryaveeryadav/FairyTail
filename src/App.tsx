@@ -1,4 +1,4 @@
-import { useState, type ComponentType } from 'react';
+import { lazy, Suspense, useState, type ComponentType } from 'react';
 import { Heart, LogOut } from 'lucide-react';
 
 import {
@@ -11,13 +11,15 @@ import { PartnerLinking } from '@/components/PartnerLinking';
 import { ThinkingOfYouListener } from '@/components/ThinkingOfYouListener';
 
 import { Dashboard } from '@/components/Dashboard';
-import { Chat } from '@/components/Chat';
-import { Memories } from '@/components/Memories';
-import { Calendar as CalendarView } from '@/components/CalendarView';
-import { LoveFeatures } from '@/components/LoveFeatures';
-import { LocationView } from '@/components/LocationView';
-import { Together } from '@/components/Together';
-import { VideoCall } from '@/components/VideoCall';
+
+// Code-split the heavier feature tabs so the initial bundle stays small.
+const Chat = lazy(() => import('@/components/Chat').then((m) => ({ default: m.Chat })));
+const Memories = lazy(() => import('@/components/Memories').then((m) => ({ default: m.Memories })));
+const CalendarView = lazy(() => import('@/components/CalendarView').then((m) => ({ default: m.Calendar })));
+const LoveFeatures = lazy(() => import('@/components/LoveFeatures').then((m) => ({ default: m.LoveFeatures })));
+const LocationView = lazy(() => import('@/components/LocationView').then((m) => ({ default: m.LocationView })));
+const Together = lazy(() => import('@/components/Together').then((m) => ({ default: m.Together })));
+const VideoCall = lazy(() => import('@/components/VideoCall').then((m) => ({ default: m.VideoCall })));
 
 import {
   TABS,
@@ -236,7 +238,15 @@ function AppContent() {
 
       <main className="flex-1 max-w-2xl mx-auto w-full px-4 py-4 pb-24">
 
-        <ActiveComponent />
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center py-20">
+              <div className="w-8 h-8 border-2 border-rose-200 border-t-rose-600 rounded-full animate-spin" />
+            </div>
+          }
+        >
+          <ActiveComponent />
+        </Suspense>
 
       </main>
 

@@ -41,7 +41,6 @@ export function PartnerLinking() {
     user,
     profile,
     couple,
-    partner,
     refreshProfile,
     signOut,
   } = useAuth();

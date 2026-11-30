@@ -114,6 +114,9 @@ export function VideoCall() {
       localStreamRef.current?.getTracks().forEach((track) => track.stop());
       localStreamRef.current = null;
     };
+    // ensurePeer/cleanupPeer read from refs and streams; keying the effect on
+    // couple/user identity avoids tearing down a live call on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [couple?.id, user?.id]);
 
   const startCall = async () => {

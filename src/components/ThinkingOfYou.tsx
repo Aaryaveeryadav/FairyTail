@@ -87,7 +87,11 @@ export function ThinkingOfYou() {
            * for our own event.
            */
           if (event.sender_id !== user.id) {
-            showReceivedNotification();
+            window.dispatchEvent(
+              new CustomEvent('thinking-of-you-received', {
+                detail: { name: partnerName },
+              }),
+            );
           }
         }
       )
@@ -96,17 +100,7 @@ export function ThinkingOfYou() {
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [couple, user]);
-
-  const showReceivedNotification = () => {
-    window.dispatchEvent(
-      new CustomEvent('thinking-of-you-received', {
-        detail: {
-          name: partnerName,
-        },
-      })
-    );
-  };
+  }, [couple, user, partnerName]);
 
   const sendThinkingOfYou = async () => {
     if (!couple || !user || sending) return;
