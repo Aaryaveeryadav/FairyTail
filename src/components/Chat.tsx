@@ -2,9 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { Send, Image as ImageIcon, Mic, Smile, Square } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/auth';
+import { uploadSmall } from '@/lib/storage';
+import { SignedMedia } from '@/components/SignedMedia';
 import type { Message } from '@/lib/types';
 
 const STICKERS = ['❤️', '😘', '🥰', '💕', '🌹', '💑', '🧸', '🎁', '🌙', '⭐', '🔥', '✨'];
+
+/** Guard against accidental huge text pasted into the chat box. */
+const MAX_MESSAGE_LENGTH = 4000;
 
 function formatTime(ts: string) {
   return new Date(ts).toLocaleTimeString('en', { hour: 'numeric', minute: '2-digit' });
@@ -51,8 +56,10 @@ export function Chat() {
   }, [messages]);
 
   const sendText = async () => {
-    if (!input.trim() || !couple || !user) return;
-    const text = input.trim();
+    const raw = input.trim();
+    if (!raw || !couple || !user) return;
+
+    const text = raw.slice(0, MAX_MESSAGE_LENGTH);
     setInput('');
     await supabase.from('messages').insert({
       couple_id: couple.id,
@@ -75,17 +82,20 @@ export function Chat() {
 
   const sendPhoto = async (file: File) => {
     if (!couple || !user) return;
-    const ext = file.name.split('.').pop();
-    const path = `${couple.id}/${Date.now()}.${ext}`;
-    const { error: upErr } = await supabase.storage.from('chat-photos').upload(path, file);
-    if (upErr) return;
-    const { data: urlData } = supabase.storage.from('chat-photos').getPublicUrl(path);
-    await supabase.from('messages').insert({
-      couple_id: couple.id,
-      sender_id: user.id,
-      type: 'photo',
-      file_url: urlData.publicUrl,
-    });
+    if (!file.type.startsWith('image/')) return;
+
+    try {
+      const { path } = await uploadSmall('chat-photos', couple.id, file);
+      await supabase.from('messages').insert({
+        couple_id: couple.id,
+        sender_id: user.id,
+        type: 'photo',
+        // Store the storage path; rendering resolves a signed URL.
+        file_url: path,
+      });
+    } catch (error) {
+      console.error('Photo upload failed', error);
+    }
   };
 
   const startRecording = async () => {
@@ -97,16 +107,18 @@ export function Chat() {
       recorder.onstop = async () => {
         const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
         if (!couple || !user) return;
-        const path = `${couple.id}/${Date.now()}.webm`;
-        const { error: upErr } = await supabase.storage.from('voice-notes').upload(path, blob);
-        if (upErr) return;
-        const { data: urlData } = supabase.storage.from('voice-notes').getPublicUrl(path);
-        await supabase.from('messages').insert({
-          couple_id: couple.id,
-          sender_id: user.id,
-          type: 'voice',
-          file_url: urlData.publicUrl,
-        });
+        const voiceFile = new File([blob], `voice-${Date.now()}.webm`, { type: 'audio/webm' });
+        try {
+          const { path } = await uploadSmall('voice-notes', couple.id, voiceFile);
+          await supabase.from('messages').insert({
+            couple_id: couple.id,
+            sender_id: user.id,
+            type: 'voice',
+            file_url: path,
+          });
+        } catch (error) {
+          console.error('Voice note upload failed', error);
+        }
         stream.getTracks().forEach((t) => t.stop());
       };
       recorder.start();
@@ -149,11 +161,22 @@ export function Chat() {
                   <div className="text-5xl py-1">{msg.content}</div>
                 )}
                 {msg.type === 'photo' && msg.file_url && (
-                  <img src={msg.file_url} alt="Photo" className="rounded-2xl max-w-[240px] border border-cream-200" />
+                  <SignedMedia
+                    bucket="chat-photos"
+                    src={msg.file_url}
+                    kind="image"
+                    alt="Photo"
+                    className="rounded-2xl max-w-[240px] border border-cream-200"
+                  />
                 )}
                 {msg.type === 'voice' && msg.file_url && (
                   <div className={`px-4 py-2.5 rounded-2xl ${mine ? 'bg-rose-500' : 'bg-white border border-cream-200'}`}>
-                    <audio controls src={msg.file_url} className="h-8 w-48" />
+                    <SignedMedia
+                      bucket="voice-notes"
+                      src={msg.file_url}
+                      kind="audio"
+                      className="h-8 w-48"
+                    />
                   </div>
                 )}
                 <p className={`text-[10px] text-ink-300 mt-1 ${mine ? 'text-right' : 'text-left'}`}>{formatTime(msg.created_at)}</p>

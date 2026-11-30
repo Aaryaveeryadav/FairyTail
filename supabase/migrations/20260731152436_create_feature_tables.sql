@@ -27,8 +27,9 @@
 4. Notes
    - `sender_id` / `author_id` columns default to auth.uid() so inserts that
      omit them still satisfy the INSERT WITH CHECK.
-   - Messages support multiple types via the `type` column and a flexible
-     `content` jsonb column (for sticker id, gif url, photo path, etc.).
+   - Messages support multiple types via the `type` column; `content` is a
+     text column (the message body, or a sticker id / gif url), and
+     `file_url` holds the storage path for photo/voice messages.
    - Memories store file paths (Supabase Storage) in `file_url`.
    - Locations store battery_level as integer percentage.
 */

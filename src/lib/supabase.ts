@@ -18,3 +18,10 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
     autoRefreshToken: true,
   },
 });
+
+/**
+ * Base URL of the Supabase project. Exposed so the storage helper can call
+ * the multipart upload REST endpoints directly (the JS storage client has no
+ * multipart API), which lets us upload arbitrarily large videos in chunks.
+ */
+export const SUPABASE_URL = supabaseUrl;

@@ -1,8 +1,12 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Youtube,
   Pencil,
   Gamepad2,
+  Film,
+  Upload,
+  Loader2,
+  Trash2,
   Play,
   Pause,
   Search,
@@ -19,8 +23,11 @@ import {
 
 import { useAuth } from '@/lib/auth';
 import { supabase } from '@/lib/supabase';
+import { uploadLarge, deleteObject } from '@/lib/storage';
+import { useSignedMedia } from '@/hooks/useSignedMedia';
+import type { SharedVideo } from '@/lib/types';
 
-type Activity = 'youtube' | 'music' | 'draw' | 'quiz';
+type Activity = 'youtube' | 'music' | 'video' | 'draw' | 'quiz';
 
 type MusicSyncMessage =
   | {
@@ -64,6 +71,9 @@ declare global {
   }
 }
 
+// The YouTube Iframe API ships its own global `YT` namespace; we must declare
+// it with a namespace to type the loader. This is intentional, not a code smell.
+// eslint-disable-next-line @typescript-eslint/no-namespace
 declare namespace YT {
   class Player {
     constructor(
@@ -157,6 +167,21 @@ export function Together() {
           </button>
 
           <button
+            onClick={() => setActivity('video')}
+            className="p-6 rounded-2xl bg-gradient-to-br from-blue-50 to-indigo-100 border border-blue-200 text-left hover:shadow-lg transition-all group"
+          >
+            <Film className="w-8 h-8 text-blue-500 mb-3" />
+
+            <h3 className="font-medium text-ink-900 mb-1">
+              Watch Your Own Video
+            </h3>
+
+            <p className="text-xs text-ink-500">
+              Upload any film or video and watch it together — no size limit
+            </p>
+          </button>
+
+          <button
             onClick={() => setActivity('music')}
             className="p-6 rounded-2xl bg-gradient-to-br from-emerald-50 to-green-100 border border-emerald-200 text-left hover:shadow-lg transition-all group"
           >
@@ -205,6 +230,12 @@ export function Together() {
 
       {activity === 'youtube' && (
         <YouTubeSync
+          onBack={() => setActivity(null)}
+        />
+      )}
+
+      {activity === 'video' && (
+        <VideoSync
           onBack={() => setActivity(null)}
         />
       )}
@@ -754,6 +785,9 @@ function MusicTogether({
       playerRef.current?.destroy();
       playerRef.current = null;
     };
+    // broadcastPlay/broadcastPause read from refs; including them here would
+    // recreate the player on every render, so we intentionally omit them.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playerReady, videoId]);
 
   /* ---------------------------------------------------------
@@ -1406,6 +1440,375 @@ function YouTubeSync({
 
       )}
 
+    </div>
+  );
+}
+
+/* =========================================================
+   WATCH YOUR OWN VIDEO (upload + synced playback)
+   ========================================================= */
+
+type WatchSyncMessage =
+  | { type: 'play'; senderId: string }
+  | { type: 'pause'; senderId: string }
+  | { type: 'seek'; time: number; senderId: string }
+  | { type: 'sync'; time: number; senderId: string }
+  | { type: 'request-state'; senderId: string };
+
+function VideoSync({
+  onBack,
+}: {
+  onBack: () => void;
+}) {
+  const { user, couple, partner } = useAuth();
+
+  const [videos, setVideos] = useState<SharedVideo[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [title, setTitle] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [progress, setProgress] = useState({
+    percent: 0,
+    uploaded: 0,
+    total: 0,
+  });
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [dragging, setDragging] = useState(false);
+
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const listChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
+  const syncChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const selected = videos.find((v) => v.id === selectedId) ?? null;
+  const { url: mediaUrl } = useSignedMedia(
+    'shared-videos',
+    selected?.storage_path,
+  );
+
+  /* ------------------------------------------------------
+     LIST + REALTIME SUBSCRIPTION
+     ------------------------------------------------------ */
+
+  const loadVideos = useCallback(async () => {
+    if (!couple) return;
+    const { data } = await supabase
+      .from('shared_videos')
+      .select('*')
+      .eq('couple_id', couple.id)
+      .order('created_at', { ascending: false });
+    setVideos((data as SharedVideo[]) ?? []);
+  }, [couple]);
+
+  useEffect(() => {
+    if (!couple) return;
+
+    loadVideos();
+
+    const channel = supabase
+      .channel(`watch-videos-${couple.id}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'shared_videos', filter: `couple_id=eq.${couple.id}` },
+        loadVideos,
+      )
+      .subscribe();
+
+    listChannelRef.current = channel;
+    return () => {
+      void supabase.removeChannel(channel);
+      listChannelRef.current = null;
+    };
+  }, [couple, loadVideos]);
+
+  /* ------------------------------------------------------
+     SYNC CHANNEL
+     ------------------------------------------------------ */
+
+  const broadcastSync = useCallback((message: WatchSyncMessage) => {
+    syncChannelRef.current?.send({
+      type: 'broadcast',
+      event: 'watch-sync',
+      payload: message,
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!couple?.id || !user?.id) return;
+
+    const channel = supabase.channel(`watch-sync-${couple.id}`, {
+      config: { broadcast: { self: false } },
+    });
+
+    channel.on('broadcast', { event: 'watch-sync' }, ({ payload }) => {
+      const msg = payload as WatchSyncMessage;
+      if (!msg || msg.senderId === user.id) return;
+
+      const video = videoRef.current;
+      if (!video) return;
+
+      if (msg.type === 'play') {
+        void video.play().catch(() => {});
+        setNotice(`${partner?.display_name ?? 'Your partner'} started the video`);
+      } else if (msg.type === 'pause') {
+        video.pause();
+      } else if (msg.type === 'seek' || msg.type === 'sync') {
+        const diff = Math.abs(video.currentTime - msg.time);
+        if (diff > 1.5) video.currentTime = msg.time;
+      } else if (msg.type === 'request-state') {
+        if (!video.paused) broadcastSync({ type: 'sync', time: video.currentTime, senderId: user.id });
+      }
+    });
+
+    syncChannelRef.current = channel;
+    return () => {
+      void supabase.removeChannel(channel);
+      syncChannelRef.current = null;
+    };
+  }, [couple?.id, user?.id, partner?.display_name, broadcastSync]);
+
+  /* ------------------------------------------------------
+     PERIODIC DRIFT CORRECTION
+     ------------------------------------------------------ */
+
+  useEffect(() => {
+    if (!selected) return;
+    const id = window.setInterval(() => {
+      const video = videoRef.current;
+      if (video && !video.paused && user) {
+        broadcastSync({ type: 'sync', time: video.currentTime, senderId: user.id });
+      }
+    }, 8000);
+    return () => window.clearInterval(id);
+  }, [selected, user, broadcastSync]);
+
+  /* ------------------------------------------------------
+     ABORT IN-FLIGHT UPLOAD ON UNMOUNT
+     ------------------------------------------------------ */
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  /* ------------------------------------------------------
+     UPLOAD
+     ------------------------------------------------------ */
+
+  const handleUpload = async () => {
+    if (!couple || !user || !file) return;
+    setUploading(true);
+    setError('');
+    setNotice('');
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      const result = await uploadLarge('shared-videos', couple.id, file, {
+        signal: controller.signal,
+        onProgress: setProgress,
+      });
+
+      await supabase.from('shared_videos').insert({
+        couple_id: couple.id,
+        uploader_id: user.id,
+        title: (title || file.name).slice(0, 120),
+        file_name: file.name,
+        storage_path: result.path,
+        size_bytes: result.size,
+      });
+
+      setNotice('Upload complete — your partner can now watch it with you.');
+      setTitle('');
+      setFile(null);
+      setProgress({ percent: 0, uploaded: 0, total: 0 });
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      setError(
+        err instanceof Error ? err.message : 'Upload failed. Please try again.',
+      );
+    } finally {
+      setUploading(false);
+      abortRef.current = null;
+    }
+  };
+
+  const handleDelete = async (video: SharedVideo) => {
+    await supabase.from('shared_videos').delete().eq('id', video.id);
+    try {
+      await deleteObject('shared-videos', video.storage_path);
+    } catch {
+      // metadata removed; storage cleanup is best-effort
+    }
+    if (selectedId === video.id) setSelectedId(null);
+  };
+
+  const syncNow = () => {
+    const video = videoRef.current;
+    if (!video || !user) return;
+    broadcastSync({ type: 'seek', time: video.currentTime, senderId: user.id });
+    setNotice('Sent current position to your partner');
+  };
+
+  return (
+    <div className="space-y-4 animate-fade-in">
+
+      <div className="flex items-center gap-3">
+        <button onClick={onBack} className="p-2 hover:bg-cream-100 rounded-lg">
+          <X className="w-5 h-5 text-ink-400" />
+        </button>
+        <h3 className="font-serif text-xl text-ink-900">Watch Your Own Video</h3>
+      </div>
+
+      {/* UPLOAD ZONE */}
+      <div
+        onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          const dropped = e.dataTransfer.files?.[0];
+          if (dropped) setFile(dropped);
+        }}
+        className={`rounded-2xl border-2 border-dashed p-6 text-center transition-colors ${dragging ? 'border-rose-400 bg-rose-50' : 'border-cream-300 bg-cream-50'}`}
+      >
+        <Upload className="w-8 h-8 text-ink-300 mx-auto mb-2" />
+        <p className="text-sm text-ink-500 mb-3">
+          Drag &amp; drop a film or video, or pick a file. No size limit — large files are uploaded in chunks.
+        </p>
+        <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-sm font-medium cursor-pointer">
+          <Upload className="w-4 h-4" />
+          Choose video
+          <input
+            type="file"
+            accept="video/*"
+            className="hidden"
+            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+            aria-label="Choose a video to upload"
+          />
+        </label>
+
+        {file && (
+          <div className="mt-4 text-left">
+            <p className="text-sm text-ink-700 truncate">
+              {file.name} <span className="text-ink-400">({(file.size / (1024 * 1024)).toFixed(1)} MB)</span>
+            </p>
+            <label htmlFor="videoTitle" className="sr-only">Video title</label>
+            <input
+              id="videoTitle"
+              name="videoTitle"
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Title (optional)"
+              className="w-full mt-2 px-3 py-2 rounded-xl bg-white border border-cream-200 text-sm focus:outline-none focus:ring-2 focus:ring-rose-300"
+            />
+            <button
+              onClick={handleUpload}
+              disabled={uploading}
+              className="mt-2 w-full py-2.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-sm font-medium disabled:opacity-60 transition-colors flex items-center justify-center gap-2"
+            >
+              {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+              {uploading ? `Uploading… ${progress.percent}%` : 'Upload'}
+            </button>
+          </div>
+        )}
+
+        {uploading && (
+          <div className="mt-3 w-full h-2 rounded-full bg-cream-200 overflow-hidden">
+            <div
+              className="h-full bg-rose-500 transition-all"
+              style={{ width: `${progress.percent}%` }}
+            />
+          </div>
+        )}
+
+        {notice && <p className="mt-3 text-xs text-emerald-600">{notice}</p>}
+        {error && <p className="mt-3 text-xs text-rose-600">{error}</p>}
+      </div>
+
+      {/* VIDEO LIST */}
+      {videos.length === 0 ? (
+        <div className="flex flex-col items-center justify-center py-10 text-center">
+          <Film className="w-10 h-10 text-ink-200 mb-2" />
+          <p className="text-sm text-ink-400">No videos uploaded yet</p>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <p className="text-xs text-ink-400">Tap a video to watch together</p>
+          {videos.map((v) => (
+            <div
+              key={v.id}
+              className={`flex items-center gap-3 p-2 rounded-xl border transition-colors ${selectedId === v.id ? 'border-rose-300 bg-rose-50' : 'border-cream-200 bg-white'}`}
+            >
+              <div className="w-14 h-14 rounded-lg bg-ink-900 flex items-center justify-center shrink-0">
+                <Film className="w-5 h-5 text-white" />
+              </div>
+              <button
+                onClick={() => setSelectedId(v.id)}
+                className="flex-1 text-left min-w-0"
+              >
+                <p className="text-sm font-medium text-ink-900 truncate">{v.title || v.file_name}</p>
+                <p className="text-[10px] text-ink-400">
+                  {v.uploader_id === user?.id ? 'You' : partner?.display_name ?? 'Partner'}
+                  {v.size_bytes ? ` · ${(v.size_bytes / (1024 * 1024)).toFixed(1)} MB` : ''}
+                </p>
+              </button>
+              <button
+                onClick={() => handleDelete(v)}
+                className="p-2 hover:bg-rose-50 rounded-lg text-ink-300 hover:text-rose-600"
+                aria-label="Delete video"
+                title="Delete"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* PLAYER */}
+      {selected && (
+        <div className="space-y-3">
+          <div className="rounded-2xl overflow-hidden bg-black aspect-video">
+            {mediaUrl ? (
+              <video
+                ref={videoRef}
+                src={mediaUrl}
+                controls
+                playsInline
+                className="w-full h-full"
+                onPlay={() => user && broadcastSync({ type: 'play', senderId: user.id })}
+                onPause={() => user && broadcastSync({ type: 'pause', senderId: user.id })}
+                onSeeked={() => {
+                  const video = videoRef.current;
+                  if (video && user) broadcastSync({ type: 'seek', time: video.currentTime, senderId: user.id });
+                }}
+              />
+            ) : (
+              <div className="w-full h-full flex items-center justify-center text-white/60 text-sm">
+                Loading video…
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between p-3 rounded-xl bg-white border border-cream-200">
+            <p className="text-sm text-ink-600 flex items-center gap-2">
+              <Heart className="w-4 h-4 text-rose-400" />
+              Watching {selected.title || selected.file_name} with {partner?.display_name ?? 'your partner'}
+            </p>
+            <button
+              onClick={syncNow}
+              className="px-3 py-1.5 rounded-lg bg-cream-100 hover:bg-cream-200 text-xs font-medium text-ink-600"
+            >
+              Sync now
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

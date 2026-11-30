@@ -112,3 +112,15 @@ export interface Location {
   updated_at: string;
 }
 
+export interface SharedVideo {
+  id: string;
+  couple_id: string;
+  uploader_id: string;
+  title: string;
+  file_name: string;
+  /** Storage path inside the private `shared-videos` bucket. */
+  storage_path: string;
+  size_bytes: number | null;
+  created_at: string;
+}
+

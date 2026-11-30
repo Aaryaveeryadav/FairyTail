@@ -347,7 +347,7 @@ export function Dashboard() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [couple?.id, user?.id]);
+  }, [couple, user]);
 
   /*
    * =========================================================
